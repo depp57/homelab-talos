@@ -1,0 +1,45 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: configarr
+spec:
+  schedule: "0 4 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: configarr
+              image: ghcr.io/raydak-labs/configarr:latest
+              env:
+                - name: CONFIG_LOCATION
+                  value: /app/config/config.yml
+                - name: SECRETS_LOCATION
+                  value: /app/config/secrets.yml
+              # The image runs as root (uid 0), so runAsNonRoot would break it,
+              # but it is a plain node process needing no capabilities.
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+                seccompProfile:
+                  type: RuntimeDefault
+              volumeMounts:
+                - mountPath: /app/config/config.yml
+                  subPath: config.yml
+                  name: config
+                - mountPath: /app/config/secrets.yml
+                  subPath: secrets.yml
+                  name: secrets
+          volumes:
+            - name: config
+              configMap:
+                name: configarr-config
+            - name: secrets
+              secret:
+                secretName: configarr-secrets

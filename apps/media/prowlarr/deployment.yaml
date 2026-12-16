@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prowlarr
+spec:
+  replicas: 1
+  # Prowlarr holds an exclusive lock on its SQLite config db, so two instances
+  # cannot overlap on the RWO volume.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: prowlarr
+  template:
+    metadata:
+      labels:
+        app: prowlarr
+    spec:
+      containers:
+        - name: prowlarr
+          image: linuxserver/prowlarr:latest
+          imagePullPolicy: Always
+          env:
+            - name: "PUID"
+              value: "65534"
+            - name: "PGID"
+              value: "65534"
+            - name: "TZ"
+              value: "UTC"
+            # Traefik + Authentik authenticate every request before it reaches
+            # the app, so its own login is switched off rather than duplicated.
+            # API calls still require the key, which is what prowlarr's app sync
+            # and configarr use.
+            - name: "PROWLARR__AUTH__METHOD"
+              value: "External"
+            - name: "PROWLARR__AUTH__REQUIRED"
+              value: "DisabledForLocalAddresses"
+            - name: "PROWLARR__AUTH__APIKEY"
+              valueFrom:
+                secretKeyRef:
+                  name: arr-api-key
+                  key: API_KEY
+          ports:
+            - containerPort: 9696
+              name: http
+          readinessProbe:
+            httpGet:
+              port: http
+              path: /ping
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              port: http
+              path: /ping
+            periodSeconds: 600
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - mountPath: /config
+              name: config
+
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: prowlarr-config

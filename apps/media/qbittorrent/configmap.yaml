@@ -10,7 +10,11 @@ data:
       "current_network_interface": "tun0",
       "current_interface_name": "tun0",
       "random_port": false,
-      "upnp": false
+      "upnp": false,
+      "save_path": "/data/torrents",
+      "temp_path_enabled": false,
+      "torrent_content_layout": "Original",
+      "auto_tmm_enabled": true
     }
 
   update-qbit-config.sh: |
@@ -21,7 +25,8 @@ data:
     PORTS="${1:?forwarded port required}"
     PORT="${PORTS%%,*}"
 
-    API="http://127.0.0.1:8080/api/v2/app/setPreferences"
+    BASE="http://127.0.0.1:8080/api/v2"
+    API="$BASE/app/setPreferences"
 
     PREFS="$(tr -d ' \t\n' < /scripts/preferences.json)"
 
@@ -32,4 +37,14 @@ data:
     post "$PREFS"
     post "{\"listen_port\":$PORT}"
     
+    # Categories radarr and sonarr download into. createCategory fails when the
+    # category already exists, editCategory when it does not, so both run and
+    # either one enforces the save path.
+    category() {
+      wget -q -O- --timeout=5 --post-data "category=$1&savePath=$2" "$BASE/torrents/createCategory" >/dev/null 2>&1 || true
+      wget -q -O- --timeout=5 --post-data "category=$1&savePath=$2" "$BASE/torrents/editCategory"   >/dev/null 2>&1 || true
+    }
+    category movies /data/torrents/movies
+    category tv     /data/torrents/tv
+
     echo "qBittorrent preferences applied; listening on forwarded port $PORT"

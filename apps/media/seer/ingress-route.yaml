@@ -1,0 +1,17 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: seer
+spec:
+  routes:
+    # Deliberately no forward-auth-authentik middleware: seer authenticates
+    # against jellyfin itself, so anyone with a jellyfin account can request
+    # media without also needing an authentik account. Seer's own login is the
+    # only gate on this hostname.
+    - match: Host(`seer.netflix.sachathommet.fr`)
+      kind: Rule
+      services:
+        - name: seer
+          port: 5055
+  tls:
+    certResolver: letsencrypt-prod

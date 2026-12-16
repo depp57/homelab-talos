@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: seer
+spec:
+  replicas: 1
+  # Seer holds an exclusive lock on its SQLite db, so two instances cannot
+  # overlap on the RWO volume.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: seer
+  template:
+    metadata:
+      labels:
+        app: seer
+    spec:
+      # Unlike the linuxserver images, this one ships a non-root user, so the
+      # pod can meet the restricted Pod Security level. fsGroup lets uid 1000
+      # write to the Longhorn volume.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seer
+          image: ghcr.io/seerr-team/seerr:latest
+          imagePullPolicy: Always
+          env:
+            - name: "TZ"
+              value: "UTC"
+            - name: "PORT"
+              value: "5055"
+          ports:
+            - containerPort: 5055
+              name: http
+          readinessProbe:
+            httpGet:
+              port: http
+              path: /api/v1/settings/public
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              port: http
+              path: /api/v1/settings/public
+            periodSeconds: 600
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # No media mount — seer only talks to the jellyfin, radarr and
+            # sonarr APIs, it never touches the files.
+            - mountPath: /app/config
+              name: config
+
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: seer-config

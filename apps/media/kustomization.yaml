@@ -6,5 +6,11 @@ namespace: media
 resources:
   - namespace.yaml
   - pvc.yaml
+  - secret.yaml
+  - ./configarr
   - ./jellyfin
+  - ./prowlarr
   - ./qbittorrent
+  - ./radarr
+  - ./seer
+  - ./sonarr

@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: radarr
+spec:
+  replicas: 1
+  # Radarr holds an exclusive lock on its SQLite db, so two instances cannot
+  # overlap on the RWO volume.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: radarr
+  template:
+    metadata:
+      labels:
+        app: radarr
+    spec:
+      containers:
+        - name: radarr
+          image: linuxserver/radarr:latest
+          imagePullPolicy: Always
+          env:
+            - name: "PUID"
+              value: "65534"
+            - name: "PGID"
+              value: "65534"
+            - name: "TZ"
+              value: "UTC"
+            # Traefik + Authentik authenticate every request before it reaches
+            # the app. API calls still require the key.
+            - name: "RADARR__AUTH__METHOD"
+              value: "External"
+            - name: "RADARR__AUTH__REQUIRED"
+              value: "DisabledForLocalAddresses"
+            - name: "RADARR__AUTH__APIKEY"
+              valueFrom:
+                secretKeyRef:
+                  name: arr-api-key
+                  key: API_KEY
+          ports:
+            - containerPort: 7878
+              name: http
+          readinessProbe:
+            httpGet:
+              port: http
+              path: /ping
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              port: http
+              path: /ping
+            periodSeconds: 600
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - mountPath: /config
+              name: config
+            # The whole /data tree, not just /data/media — a hardlink cannot
+            # cross a mount point, so torrents and media must share one mount.
+            - mountPath: /data
+              name: data
+
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: radarr-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: media-downloads

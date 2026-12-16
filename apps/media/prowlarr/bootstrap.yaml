@@ -1,0 +1,96 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prowlarr-bootstrap
+data:
+  # Registers radarr and sonarr as prowlarr Applications so indexers are pushed
+  # down to them automatically. Indexers themselves are added by hand in
+  # prowlarr — they carry personal tracker credentials.
+  bootstrap.sh: |
+    #!/bin/sh
+    set -eu
+
+    API="http://prowlarr:9696/api/v1"
+    H="X-Api-Key: ${API_KEY:?api key required}"
+    JSON="Content-Type: application/json"
+
+    get()  { curl -sf -H "$H" "$API/$1"; }
+    post() { curl -sf -X POST -H "$H" -H "$JSON" -d @- "$API/$1" -o /dev/null; }
+
+    echo "waiting for prowlarr..."
+    i=0
+    until get system/status >/dev/null 2>&1; do
+      i=$((i + 1))
+      [ "$i" -ge 60 ] && { echo "prowlarr never became reachable" >&2; exit 1; }
+      sleep 5
+    done
+    echo "prowlarr up"
+
+    # syncCategories values are prowlarr's own schema defaults.
+    add_app() {
+      name="$1"; impl="$2"; url="$3"; extra="$4"
+      if get applications | jq -e --arg n "$name" 'any(.name == $n)' >/dev/null; then
+        echo "application $name already present"
+        return
+      fi
+      jq -n \
+        --arg name "$name" \
+        --arg impl "$impl" \
+        --arg url "$url" \
+        --arg key "$API_KEY" \
+        --argjson extra "$extra" '{
+          name: $name,
+          implementation: $impl,
+          implementationName: $impl,
+          configContract: ($impl + "Settings"),
+          syncLevel: "fullSync",
+          tags: [],
+          fields: ([
+            {name: "prowlarrUrl", value: "http://prowlarr:9696"},
+            {name: "baseUrl",     value: $url},
+            {name: "apiKey",      value: $key}
+          ] + $extra)
+        }' | post applications
+      echo "application $name added (fullSync)"
+    }
+
+    add_app Radarr Radarr http://radarr:7878 \
+      '[{"name":"syncCategories","value":[2000,2010,2020,2030,2040,2045,2050,2060,2070,2080,2090]}]'
+
+    # animeSyncCategories deliberately empty — anime is not used here.
+    add_app Sonarr Sonarr http://sonarr:8989 \
+      '[{"name":"syncCategories","value":[5000,5010,5020,5030,5040,5045,5050,5090]},
+        {"name":"animeSyncCategories","value":[]},
+        {"name":"syncAnimeStandardFormatSearch","value":false}]'
+
+    echo "prowlarr bootstrap complete"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: prowlarr-bootstrap
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: bootstrap
+          image: linuxserver/prowlarr:latest
+          command: ["/bin/sh", "/scripts/bootstrap.sh"]
+          env:
+            - name: API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: arr-api-key
+                  key: API_KEY
+          volumeMounts:
+            - mountPath: /scripts
+              name: scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: prowlarr-bootstrap
