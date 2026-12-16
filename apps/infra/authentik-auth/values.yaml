@@ -3,6 +3,10 @@ global:
     - secretRef:
         name: authentik-secret
 
+authentik:
+  web:
+    base_url: https://authentik.sachathommet.fr
+
 postgresql:
   enabled: true
   auth:

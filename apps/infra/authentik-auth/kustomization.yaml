@@ -25,7 +25,7 @@ helmCharts:
   - name: authentik
     repo: https://charts.goauthentik.io
     namespace: infra-authentik-auth
-    version: 2026.8.1
+    version: 2026.11.0
     releaseName: authentik
     includeCRDs: true
     valuesFile: values.yaml
