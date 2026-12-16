@@ -17,5 +17,8 @@ defaultBackupStore:
 longhornUI:
   replicas: 1
 
+longhornGlobalManager:
+  replicas: 1
+
 preUpgradeChecker:
   jobEnabled: false
