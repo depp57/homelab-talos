@@ -124,8 +124,122 @@ Currently, it is a single-node cluster.
 
 # Disaster recovery
 
-1. Plug USB key with ISO
-2. getting started talos recipe
-3. longhorn delete disk from node (UUID error)
-4. longhorn recreate same disk
-5. longhorn create disaster recovery volume
+https://gist.github.com/MahdadGhasemian/0a0a88158d4c07f8082352aad488804e (works, tested)
+
+## Backup strategy
+
+| What | Where | How |
+|---|---|---|
+| Application data (PVCs) | Longhorn → NFS at `nfs://192.168.1.20:/mnt/k8s_backups` | Recurring jobs in `apps/infra/longhorn-storage/recurring-jobs.yaml` |
+| Cluster manifests | This Git repo | GitOps |
+| Talos node config | `talos/talconfig.yaml` + encrypted `talsecret.sops.yaml` | Committed (secrets SOPS-encrypted) |
+| Runtime secrets | Bitwarden Secrets Manager | Pulled via External Secrets Operator |
+
+## Off-cluster prerequisites
+
+Recovery is only possible if **all** of the following survive the disaster. Each one is a single point of failure — back them up off-site:
+
+- 🗝️ **SOPS age key** — `~/.config/sops/age/keys.txt`. Without it you can't decrypt the Bitwarden token nor the Talos secrets.
+- 🔑 **Bitwarden Secrets Manager access token** — encrypted in repo, decryptable with the age key above.
+- 📦 **NFS backup share** — `192.168.1.20:/mnt/k8s_backups`. Same physical location as the cluster, so it dies in the same fire. Mirror it off-site (rsync to a cloud bucket, second NAS, etc.).
+- 🌳 **This Git repo** — pushed to GitHub.
+
+If any of these is lost, recovery becomes proportionally harder (or impossible).
+
+## Levels of recovery
+
+### Level 1 — Single PVC restore
+
+A volume got corrupted, was accidentally deleted, or you want to roll back data.
+
+1. In Longhorn UI → **Backup** tab, find the relevant volume → **Restore Latest Backup** (or pick an earlier one).
+2. Once the restored volume shows **Detached**, click it → **Create PV/PVC** with the original PV/PVC names + namespace so the existing workload binds to it.
+3. If a Pod was using the old PVC, scale its owner to 0 first, delete the old PVC, restore as above, scale back up.
+
+For workloads managed by an operator (e.g. prometheus-operator), suspend the operator first so it doesn't fight you:
+
+```bash
+kubectl -n infra-monitoring scale deploy/monitoring-kube-prometheus-operator --replicas=0
+# … swap PVC …
+kubectl -n infra-monitoring scale deploy/monitoring-kube-prometheus-operator --replicas=1
+```
+
+### Level 2 — Longhorn reinstall
+
+Longhorn itself is broken. Backup data on NFS is fine.
+
+1. Scale every workload that uses a Longhorn PVC down to 0.
+2. Delete the ArgoCD Application: `kubectl -n infra-argocd delete application longhorn-storage`.
+3. Run the official Longhorn uninstall (sets `deleting-confirmation-flag`, runs the uninstall job, then deletes CRDs). See [Longhorn docs](https://longhorn.io/docs/1.11.1/deploy/uninstall/).
+4. Re-apply the ApplicationSet → ArgoCD redeploys Longhorn → it auto-discovers all backups on the NFS target.
+5. Restore each PVC as in Level 1.
+
+### Level 3 — Full cluster recovery
+
+The cluster (or the whole NUC) is gone. This is the runbook that matters.
+
+#### Phase 1 — Rebuild the cluster
+
+Follow the standard [Deployment](#deployment) steps to bring up Talos, ArgoCD, and the bootstrap apps. Stop **before** ArgoCD starts syncing stateful applications — they'll otherwise create empty PVCs that you'll have to delete.
+
+The simplest way to keep them paused: leave them as-is (selfHeal is off), and when needed, individually scale workloads to 0 *before* you create their PVCs.
+
+#### Phase 2 — Wait for Longhorn to discover backups
+
+Once the `longhorn-storage` ArgoCD app is healthy, the `default` BackupTarget reconciles against the NFS share and the previous `BackupVolume`s reappear automatically — no extra config needed.
+
+```bash
+kubectl get backupvolumes -n infra-longhorn-storage
+# Should list one entry per PVC that was being backed up.
+```
+
+#### Phase 3 — Identify which backup belongs to which PVC
+
+Each `BackupVolume` carries a `KubernetesStatus` label with the original namespace, PVC name, and PV name. Use it to map backups to apps:
+
+```bash
+kubectl get backupvolume -n infra-longhorn-storage -o json | python3 -c "
+import json, sys
+for v in json.load(sys.stdin)['items']:
+    ks = json.loads(v['status']['labels']['KubernetesStatus'])
+    print(f\"{v['metadata']['name']}\")
+    print(f\"  namespace: {ks['namespace']}\")
+    print(f\"  pvcName:   {ks['pvcName']}\")
+    print(f\"  pvName:    {ks['pvName']}\")
+    print()
+"
+```
+
+#### Phase 4 — Restore each PVC
+
+For every workload, *before* it starts:
+
+1. **Stateful workload via operator (Prometheus, etc.)**: scale the operator to 0 so it stops reconciling, scale the StatefulSet to 0, delete the empty PVC.
+2. **Plain Deployment**: scale the Deployment to 0, delete the empty PVC.
+3. **Workload not deployed yet** (e.g. apps not in ArgoCD): just create the namespace.
+
+Then in the Longhorn UI:
+
+- **Backup** tab → expand the relevant `BackupVolume` → **Restore Latest Backup**.
+  - **Name**: reuse the original PV name (the `pvName` from phase 3) for clarity.
+  - **Number of Replicas**: `1`.
+- Wait for `Detached` → click the volume → **Create PV/PVC**.
+  - **PV Name**: original `pvName`.
+  - **Filesystem**: `ext4`.
+  - ✓ **Create PVC** — set the original `namespace` and `pvcName` exactly. For StatefulSet-owned PVCs the name *must* match `<volumeClaimTemplate>-<sts>-<ordinal>` or the STS won't pick it up.
+
+Then resume the workload (scale operator/STS/deployment back up).
+
+#### Phase 5 — Verify
+
+- For each restored PVC: `kubectl -n <ns> get pvc <name>` shows `Bound`.
+- For each app: hit its UI / query its data → confirm history extends back to before the disaster (e.g. Grafana metrics from days ago, Jellyfin library populated, etc.).
+- ArgoCD may show some apps `OutOfSync` because PV/PVCs created via the Longhorn UI aren't in git. **Do not click Sync with prune enabled** — it will delete the restored PVC. Leave selfHeal off (the default in this repo).
+
+## Testing
+
+A backup strategy you haven't tested isn't a backup strategy. Exercise the levels periodically:
+
+- **Level 1**: every release that changes Longhorn or a stateful app — restore one PVC to a side volume and diff.
+- **Level 2**: once a quarter — uninstall Longhorn, reinstall, verify backups are visible. Doesn't require any downtime of the node itself.
+- **Level 3**: once a year — full Talos wipe, follow this runbook end-to-end, time it. Update this doc with anything that didn't match reality.
