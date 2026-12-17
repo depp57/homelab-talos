@@ -41,6 +41,9 @@ prometheus:
 grafana:
   defaultDashboardsTimezone: Europe/Paris
 
+  testFramework:
+    enabled: false
+
   sidecar:
     dashboards:
       enabled: true
