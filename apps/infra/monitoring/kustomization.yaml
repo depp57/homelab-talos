@@ -28,7 +28,7 @@ helmCharts:
   - name: alloy
     repo: https://grafana.github.io/helm-charts
     namespace: infra-monitoring
-    version: 1.12.1
+    version: 1.17.0
     releaseName: alloy
     valuesFile: alloy-values.yaml
 
